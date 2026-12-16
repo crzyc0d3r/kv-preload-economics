@@ -1,9 +1,11 @@
-# kv-preload-economics
+# The cost of preloading a KV cache
 
 A calculator and a small simulator for the economics of **preloading
 knowledge into a language model**: prefill a corpus once, keep the resulting
 KV cache, and answer every query from it instead of retrieving chunks and
 re-prefilling them each time.
+
+[Run the project](#running-it) · [Code map](#code-map)
 
 The idea is attractive (no retrieval pipeline, no chunking, the model sees
 everything) but it trades compute for memory, and memory has a price and a
@@ -81,7 +83,7 @@ WARNING: corpus 100,000 tokens exceeds the usable window of 32,768 tokens (131,0
 ```
 
 Reading the self-hosted table: keeping the cache resident in HBM costs
-about $900/month of GPU memory, so it only beats recomputation above ~650
+about USD 900/month of GPU memory, so it only beats recomputation above ~650
 queries/day; NVMe is almost free to keep but each query pays 6.5 s to load
 33 GB; object storage loads slower than the prefill it replaces, so it never
 pays. For provider caching, with a 1.25x write premium and a 0.1x read
@@ -150,43 +152,30 @@ prices into break-even numbers. `simulate` reuses all three to price each
 query of a generated arrival stream. `cli` only parses flags, builds a
 `SimConfig` and prints tables.
 
-```mermaid
-flowchart LR
-    M["ModelSpec presets<br/>(layers, kv heads, head dim, dtype, MLA latent)"] --> KV["kvsize.py<br/>bytes/token, GiB @ context"]
-    M --> PF["prefill_cost.py<br/>2·P·T + 4·L·d·(T·C + T²/2) FLOPs"]
-    G["GPUSpec presets<br/>(TFLOPS, HBM GB/s, $/h)"] --> PF
-    KV --> EC["economics.py<br/>storage tiers · provider caching · usable_context"]
-    PF --> EC
-    G --> EC
-    KV --> SIM["simulate.py<br/>Poisson arrivals → A RAG / B preload / C provider"]
-    PF --> SIM
-    EC --> SIM
-    EC --> CLI["cli.py<br/>kv · prefill · breakeven · simulate · report"]
-    SIM --> CLI
-    KV --> CLI
-    PF --> CLI
-```
+![The cost of preloading a KV cache · Architecture and data flow](docs/architecture.svg)
 
 ## Model details
 
 * **KV size.** `layers * 2 * kv_heads * head_dim * dtype_bytes` per token;
   MLA stores `layers * (latent + rope) * dtype_bytes`. The 70B preset uses
   80 layers, 8 KV heads of dimension 128 in BF16, giving 320 KiB per token.
-* **Prefill.** Linear FLOPs `2 * params * tokens` plus causal attention
-  `4 * layers * hidden * (tokens * context + tokens^2 / 2)`, divided by the
-  GPU's dense BF16 peak times an efficiency factor (default 0.5) and the
-  number of GPUs (ideal scaling).
+* **Prefill.** For $`T`$ new tokens after a context of length $`C`$, the model adds
+  $`2PT`$ linear FLOPs to $`4Ld(TC+T^2/2)`$ causal attention FLOPs. Here $`P`$ counts
+  parameters, $`L`$ counts layers and $`d`$ is the hidden size. Divide the total by
+  the GPU’s dense BF16 peak times the efficiency factor (default 0.5) and
+  the number of GPUs (ideal scaling).
 * **Decode** (simulation only). Memory-bound: each token reads the weights
   (amortised over `--decode-batch` concurrent sequences) plus the sequence's
   own KV cache, divided by HBM bandwidth. This is what makes preloaded
   contexts slower per token.
-* **Self-hosted break-even.** `storage $/month / (prefill $ - load $)`,
-  where load time is charged as GPU time. HBM's price is the GPU's hourly
+* **Self-hosted break-even.** Divide monthly storage cost by the savings per
+  query (prefill cost minus load cost). If the savings are zero or negative,
+  storage cannot pay for itself. Load time is charged as GPU time. HBM's price is the GPU's hourly
   price times 730 h divided by its capacity (opportunity cost).
 * **Provider caching.** Cost of a request is `input * base + cache_read *
   base * 0.1 + cache_write * base * 1.25 + output * out_price`. With Poisson
-  arrivals at rate λ and a TTL τ refreshed on each hit, the expected reads
-  per write is `exp(λτ) - 1` and the hit rate is `1 - exp(-λτ)`; the
+  arrivals at rate λ and a TTL τ refreshed on each hit, the expected number of reads
+  per write is $`\exp(\lambda\tau)-1`$ and the hit rate is $`1-\exp(-\lambda\tau)`$. The
   simulation reproduces this within sampling noise (`tests/test_simulate.py`).
 * **Usable context.** `usable_context(advertised, profile)` multiplies the
   advertised window by a per-task fraction (`lookup` 1.0, `summarization`
