@@ -156,31 +156,45 @@ query of a generated arrival stream. `cli` only parses flags, builds a
 
 ## Model details
 
-* **KV size.** `layers * 2 * kv_heads * head_dim * dtype_bytes` per token;
-  MLA stores `layers * (latent + rope) * dtype_bytes`. The 70B preset uses
-  80 layers, 8 KV heads of dimension 128 in BF16, giving 320 KiB per token.
-* **Prefill.** For $`T`$ new tokens after a context of length $`C`$, the model adds
-  $`2PT`$ linear FLOPs to $`4Ld(TC+T^2/2)`$ causal attention FLOPs. Here $`P`$ counts
-  parameters, $`L`$ counts layers and $`d`$ is the hidden size. Divide the total by
-  the GPU’s dense BF16 peak times the efficiency factor (default 0.5) and
-  the number of GPUs (ideal scaling).
-* **Decode** (simulation only). Memory-bound: each token reads the weights
-  (amortised over `--decode-batch` concurrent sequences) plus the sequence's
-  own KV cache, divided by HBM bandwidth. This is what makes preloaded
-  contexts slower per token.
-* **Self-hosted break-even.** Divide monthly storage cost by the savings per
-  query (prefill cost minus load cost). If the savings are zero or negative,
-  storage cannot pay for itself. Load time is charged as GPU time. HBM's price is the GPU's hourly
-  price times 730 h divided by its capacity (opportunity cost).
-* **Provider caching.** Cost of a request is `input * base + cache_read *
-  base * 0.1 + cache_write * base * 1.25 + output * out_price`. With Poisson
-  arrivals at rate λ and a TTL τ refreshed on each hit, the expected number of reads
-  per write is $`\exp(\lambda\tau)-1`$ and the hit rate is $`1-\exp(-\lambda\tau)`$. The
-  simulation reproduces this within sampling noise (`tests/test_simulate.py`).
-* **Usable context.** `usable_context(advertised, profile)` multiplies the
-  advertised window by a per-task fraction (`lookup` 1.0, `summarization`
-  0.5, `reasoning` 0.25; override with `fraction=`). `check_corpus` returns
-  a warning with the number of shards needed when the corpus is larger.
+**KV size.** For $`L`$ layers, $`H`$ KV heads of dimension $`d_h`$ and $`b`$ bytes per
+element, keys and values use $`2LHd_hb`$ bytes per token. MLA stores a latent
+vector and a rotary component, using $`L(d_{\mathrm{latent}}+d_{\mathrm{rope}})b`$
+bytes per token. The 70B preset uses
+80 layers, 8 KV heads of dimension 128 in BF16, giving 320 KiB per token.
+
+**Prefill.** For $`T`$ new tokens after a context of length $`C`$, the model adds
+$`2PT`$ linear FLOPs to $`4Ld(TC+T^2/2)`$ causal attention FLOPs. Here $`P`$ counts
+parameters, $`L`$ counts layers and $`d`$ is the hidden size. Divide the total by
+the GPU’s dense BF16 peak times the efficiency factor (default 0.5) and
+the number of GPUs (ideal scaling).
+
+**Decode** (simulation only). Memory-bound: each token reads the weights
+(amortised over `--decode-batch` concurrent sequences) plus the sequence's
+own KV cache, divided by HBM bandwidth. This is what makes preloaded
+contexts slower per token.
+
+**Self-hosted break-even.** Divide monthly storage cost by the savings per
+query (prefill cost minus load cost). If the savings are zero or negative,
+storage cannot pay for itself. Load time is charged as GPU time. HBM's price is the GPU's hourly
+price times 730 h divided by its capacity (opportunity cost).
+
+**Provider caching.** Count ordinary input tokens $`I`$, cache reads $`R`$,
+cache writes $`W`$ and output tokens $`O`$ separately. With per-token prices
+$`p_{\mathrm{in}}`$ and $`p_{\mathrm{out}}`$, the default cache multipliers give
+
+```math
+\mathrm{cost}=p_{\mathrm{in}}(I+0.1R+1.25W)+p_{\mathrm{out}}O.
+```
+
+With Poisson arrivals at rate $`\lambda`$ and a TTL $`\tau`$ refreshed on
+each hit (using matching time units), the expected number of reads
+per write is $`\exp(\lambda\tau)-1`$ and the hit rate is $`1-\exp(-\lambda\tau)`$. The
+simulation reproduces this within sampling noise (`tests/test_simulate.py`).
+
+**Usable context.** `usable_context(advertised, profile)` multiplies the
+advertised window by a per-task fraction (`lookup` 1.0, `summarization`
+0.5, `reasoning` 0.25; override with `fraction=`). `check_corpus` returns
+a warning with the number of shards needed when the corpus is larger.
 
 ## Running it
 
